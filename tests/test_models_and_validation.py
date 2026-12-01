@@ -53,5 +53,22 @@ def test_train_from_custom_minimal_dataframe():
     artifacts = me.train_from_dataframe(custom_df, output_pkl=None)
     assert "Beverages" in artifacts
     assert artifacts["Beverages"]["best_model"] in artifacts["Beverages"]["metrics"]
-    assert len(artifacts["Beverages"]["future_forecast_df"]) == 12
+    assert len(artifacts["Beverages"]["future_forecast_df"]) == 24
     assert artifacts["Beverages"]["future_forecast_df"]["Date"].iloc[0] == "2025-07-01"
+
+
+def test_column_mapping_and_sku_level_forecasting():
+    dates = pd.date_range("2023-01-01", periods=24, freq="MS")
+    raw_df = pd.DataFrame({
+        "order_date": list(dates.strftime("%Y-%m-%d")) * 2,
+        "dept": ["Grocery"] * 48,
+        "sku": ["SKU-A"] * 24 + ["SKU-B"] * 24,
+        "qty": [100 + i * 2 for i in range(24)] + [250 + i * 3 for i in range(24)],
+    })
+    mapped = me.apply_column_mapping(
+        raw_df,
+        {"Date": "order_date", "Category": "dept", "Units_Sold": "qty", "Product": "sku"},
+    )
+    artifacts = me.train_from_dataframe(mapped, horizon_steps=18, group_col="Product")
+    assert set(artifacts.keys()) == {"SKU-A", "SKU-B"}
+    assert len(artifacts["SKU-A"]["future_forecast_df"]) == 18

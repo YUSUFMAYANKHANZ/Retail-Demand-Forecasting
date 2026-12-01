@@ -402,7 +402,14 @@ with tab_forecast:
 
     h_col1, h_col2, h_col3 = st.columns([1, 1, 2])
     with h_col1:
-        forecast_horizon = st.selectbox("Forecast Horizon", options=[1, 3, 6, 12], index=3, format_func=lambda x: f"Next {x} Month{'s' if x>1 else ''}")
+        max_h = max(1, len(cat_data["future_forecast_df"]))
+        forecast_horizon = st.slider(
+            "Forecast Horizon (Months)",
+            min_value=1,
+            max_value=max_h,
+            value=min(12, max_h),
+            step=1,
+        )
     with h_col2:
         season_filter = st.selectbox("Highlight Season", options=["All Seasons", "Summer", "Monsoon", "Festive", "Winter"])
     with h_col3:
@@ -966,21 +973,58 @@ with tab_data:
                                         outliers = valid_units[(valid_units < q1 - 1.5 * iqr) | (valid_units > q3 + 1.5 * iqr)]
                                         st.write(f"- Outliers identified (IQR rule): **{len(outliers)}** records")
 
-                                required_cols = {"Date", "Category", "Units_Sold"}
-                                missing_req = required_cols - set(up_df.columns)
-                                if missing_req:
-                                    st.warning(
-                                        f"To auto-predict sales, include columns: `Date`, `Category`, `Units_Sold` "
-                                        f"(missing: {', '.join(sorted(missing_req))})."
+                                st.markdown("#### Column Mapping for Auto-Forecasting")
+                                up_cols = list(up_df.columns)
+
+                                def _guess_idx(aliases, default_idx=0):
+                                    for a in aliases:
+                                        for i, c in enumerate(up_cols):
+                                            if c.strip().lower() == a:
+                                                return i
+                                    return min(default_idx, max(0, len(up_cols) - 1))
+
+                                m_col1, m_col2 = st.columns(2)
+                                with m_col1:
+                                    date_col = st.selectbox("Date Column", options=up_cols, index=_guess_idx(["date", "order_date", "month", "ds"]))
+                                    cat_col = st.selectbox("Category Column", options=up_cols, index=_guess_idx(["category", "department", "product_category", "cat"]))
+                                with m_col2:
+                                    qty_col = st.selectbox("Units Sold / Demand Column", options=up_cols, index=_guess_idx(["units_sold", "demand", "quantity", "qty", "sales", "units"]))
+                                    prod_options = ["(None)"] + up_cols
+                                    prod_default = 0
+                                    for a in ["product", "product_name", "sku", "product id", "item"]:
+                                        for i, c in enumerate(prod_options):
+                                            if c.strip().lower() == a:
+                                                prod_default = i
+                                                break
+                                        if prod_default:
+                                            break
+                                    prod_col = st.selectbox("Optional Product / SKU Column", options=prod_options, index=prod_default)
+
+                                chosen_group = "Category"
+                                if prod_col != "(None)":
+                                    chosen_group = st.radio(
+                                        "Forecast Granularity",
+                                        options=["Category", "Product"],
+                                        format_func=lambda x: "Category Level" if x == "Category" else "Product / SKU Level (Top 10 by Volume)",
+                                        horizontal=True,
                                     )
+
+                                if len({date_col, cat_col, qty_col}) < 3 and chosen_group == "Category":
+                                    st.warning("Please map Date, Category, and Units Sold to three distinct columns.")
                                 else:
                                     if st.button("🚀 Train & Auto-Predict Sales on Uploaded Dataset", type="primary", use_container_width=True):
-                                        with st.spinner("Training all 8 ML/DL models on your dataset and generating forecasts..."):
+                                        with st.spinner("Training all 8 ML/DL models on your dataset and generating 24-month forecasts..."):
                                             try:
                                                 from backend import models_engine
-                                                custom_artifacts = models_engine.train_from_dataframe(up_df)
+                                                col_map = {"Date": date_col, "Category": cat_col, "Units_Sold": qty_col}
+                                                if prod_col != "(None)":
+                                                    col_map["Product"] = prod_col
+                                                mapped_df = models_engine.apply_column_mapping(up_df, col_map)
+                                                custom_artifacts = models_engine.train_from_dataframe(
+                                                    mapped_df, horizon_steps=24, group_col=chosen_group
+                                                )
                                                 st.session_state["custom_models_cache"] = custom_artifacts
-                                                st.success(f"Forecasts generated for {len(custom_artifacts)} categories! Check the Forecast Hub and Model Studio tabs.")
+                                                st.success(f"24-month forecasts generated for {len(custom_artifacts)} {chosen_group.lower()} groups!")
                                                 st.rerun()
                                             except Exception as train_err:
                                                 st.error(f"Could not train on uploaded dataset: {train_err}")

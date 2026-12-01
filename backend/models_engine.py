@@ -331,8 +331,9 @@ def build_ml_train_features(train_df):
     df["Month"] = df["Date"].dt.month
     df["Month_Sin"] = np.sin(2 * np.pi * df["Month"] / 12)
     df["Month_Cos"] = np.cos(2 * np.pi * df["Month"] / 12)
-    df["Lag_1"] = df["Units_Sold"].shift(1).bfill()
-    df["Lag_12"] = df["Units_Sold"].shift(12).bfill()
+    series_mean = float(df["Units_Sold"].mean()) if len(df) > 0 else 0.0
+    df["Lag_1"] = df["Units_Sold"].shift(1).bfill().fillna(series_mean)
+    df["Lag_12"] = df["Units_Sold"].shift(12).bfill().fillna(series_mean)
     for s in ["Summer", "Monsoon", "Winter", "Festive"]:
         df[f"Season_{s}"] = (df["Season"] == s).astype(int)
     return df[FEATURE_COLS].values
@@ -418,27 +419,45 @@ def generate_multi_horizon_forecast(full_series, last_date=None, steps=12):
 # ---------------------------------------------------------------------------
 # Dataset Normalization & Core Engine: Training & Benchmarking all 8 Models
 # ---------------------------------------------------------------------------
-def prepare_forecasting_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
+def apply_column_mapping(raw_df: pd.DataFrame, column_map: dict[str, str]) -> pd.DataFrame:
+    """Renames user-selected columns to standard SeasonWise schema names."""
+    df = raw_df.copy()
+    rename_dict = {
+        src: dst
+        for dst, src in column_map.items()
+        if src and src in df.columns and src != dst
+    }
+    return df.rename(columns=rename_dict)
+
+
+def prepare_forecasting_dataframe(
+    raw_df: pd.DataFrame,
+    group_col: str = "Category",
+    top_n_groups: int = 10,
+) -> pd.DataFrame:
     """
-    Normalizes any uploaded or local retail DataFrame into monthly Category series.
-    Requires: Date, Category, Units_Sold. Optional: Season, Unit_Price, Unit_Cost,
-    Holding_Cost_Per_Unit, Current_Stock.
+    Normalizes any uploaded or local retail DataFrame into monthly series grouped by
+    `group_col` ('Category' or 'Product').
     """
-    required = {"Date", "Category", "Units_Sold"}
+    required = {"Date", group_col, "Units_Sold"}
     missing = required - set(raw_df.columns)
     if missing:
         raise ValueError(f"Missing required column(s): {', '.join(sorted(missing))}")
 
     df = raw_df.copy()
     df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
-    df = df.dropna(subset=["Date", "Category"]).copy()
-    df["Category"] = df["Category"].astype(str).str.strip()
+    df = df.dropna(subset=["Date", group_col]).copy()
+    df[group_col] = df[group_col].astype(str).str.strip()
     df["Units_Sold"] = pd.to_numeric(df["Units_Sold"], errors="coerce")
     if df["Units_Sold"].isna().all():
         raise ValueError("Column 'Units_Sold' contains no valid numeric values.")
     df["Units_Sold"] = df["Units_Sold"].fillna(df["Units_Sold"].median()).clip(lower=0)
 
-    # Resample/aggregate to Month-Start per Category so daily/weekly datasets work automatically
+    if group_col == "Product":
+        top_names = df.groupby(group_col)["Units_Sold"].sum().nlargest(top_n_groups).index.tolist()
+        df = df[df[group_col].isin(top_names)].copy()
+
+    # Resample/aggregate to Month-Start so daily/weekly datasets work automatically
     df["Date"] = df["Date"].dt.to_period("M").dt.to_timestamp()
     agg_dict = {"Units_Sold": "sum"}
     for col, default_val in [
@@ -454,21 +473,26 @@ def prepare_forecasting_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
             df[col] = default_val
             agg_dict[col] = "mean"
 
-    monthly = df.groupby(["Category", "Date"], as_index=False).agg(agg_dict)
+    monthly = df.groupby([group_col, "Date"], as_index=False).agg(agg_dict)
     monthly["Month"] = monthly["Date"].dt.month
     monthly["Month_Name"] = monthly["Date"].dt.strftime("%B")
     monthly["Season"] = monthly["Month"].map(MONTH_TO_SEASON)
-    return monthly.sort_values(["Category", "Date"]).reset_index(drop=True)
+    return monthly.sort_values([group_col, "Date"]).reset_index(drop=True)
 
 
-def train_from_dataframe(raw_df: pd.DataFrame, output_pkl: str = None) -> dict:
+def train_from_dataframe(
+    raw_df: pd.DataFrame,
+    output_pkl: str = None,
+    horizon_steps: int = 24,
+    group_col: str = "Category",
+) -> dict:
     """Trains and benchmarks all 8 models chronologically on any normalized DataFrame."""
-    df = prepare_forecasting_dataframe(raw_df)
-    categories = sorted(df["Category"].unique().tolist())
+    df = prepare_forecasting_dataframe(raw_df, group_col=group_col)
+    groups = sorted(df[group_col].unique().tolist())
     all_artifacts = {}
 
-    for cat in categories:
-        cat_df = df[df["Category"] == cat].copy().sort_values("Date").reset_index(drop=True)
+    for cat in groups:
+        cat_df = df[df[group_col] == cat].copy().sort_values("Date").reset_index(drop=True)
         if len(cat_df) < 8:
             continue
 
@@ -556,7 +580,7 @@ def train_from_dataframe(raw_df: pd.DataFrame, output_pkl: str = None) -> dict:
 
         best_model_name = min(metrics, key=lambda m: metrics[m]["RMSE"])
         future_forecast_df = generate_multi_horizon_forecast(
-            cat_df["Units_Sold"].values, last_date=cat_df["Date"].max(), steps=12
+            cat_df["Units_Sold"].values, last_date=cat_df["Date"].max(), steps=horizon_steps
         )
 
         all_artifacts[cat] = {
