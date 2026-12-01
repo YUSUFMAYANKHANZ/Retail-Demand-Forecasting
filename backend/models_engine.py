@@ -416,26 +416,66 @@ def generate_multi_horizon_forecast(full_series, last_date=None, steps=12):
 
 
 # ---------------------------------------------------------------------------
-# Core Engine: Training & Benchmarking all 8 Models
+# Dataset Normalization & Core Engine: Training & Benchmarking all 8 Models
 # ---------------------------------------------------------------------------
-def train_and_benchmark_models(csv_path=DEFAULT_CSV_PATH, output_pkl=DEFAULT_PKL_PATH):
-    """Trains and benchmarks all 8 models chronologically and saves artifacts."""
-    if not os.path.exists(csv_path):
-        raise FileNotFoundError(f"Dataset not found at {csv_path}")
+def prepare_forecasting_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Normalizes any uploaded or local retail DataFrame into monthly Category series.
+    Requires: Date, Category, Units_Sold. Optional: Season, Unit_Price, Unit_Cost,
+    Holding_Cost_Per_Unit, Current_Stock.
+    """
+    required = {"Date", "Category", "Units_Sold"}
+    missing = required - set(raw_df.columns)
+    if missing:
+        raise ValueError(f"Missing required column(s): {', '.join(sorted(missing))}")
 
-    df = pd.read_csv(csv_path)
-    df["Date"] = pd.to_datetime(df["Date"])
-    df = df.sort_values(["Category", "Date"]).reset_index(drop=True)
+    df = raw_df.copy()
+    df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
+    df = df.dropna(subset=["Date", "Category"]).copy()
+    df["Category"] = df["Category"].astype(str).str.strip()
+    df["Units_Sold"] = pd.to_numeric(df["Units_Sold"], errors="coerce")
+    if df["Units_Sold"].isna().all():
+        raise ValueError("Column 'Units_Sold' contains no valid numeric values.")
+    df["Units_Sold"] = df["Units_Sold"].fillna(df["Units_Sold"].median()).clip(lower=0)
 
+    # Resample/aggregate to Month-Start per Category so daily/weekly datasets work automatically
+    df["Date"] = df["Date"].dt.to_period("M").dt.to_timestamp()
+    agg_dict = {"Units_Sold": "sum"}
+    for col, default_val in [
+        ("Unit_Price", 40.0),
+        ("Unit_Cost", 25.0),
+        ("Holding_Cost_Per_Unit", 2.0),
+        ("Current_Stock", 150.0),
+    ]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(default_val)
+            agg_dict[col] = "mean"
+        else:
+            df[col] = default_val
+            agg_dict[col] = "mean"
+
+    monthly = df.groupby(["Category", "Date"], as_index=False).agg(agg_dict)
+    monthly["Month"] = monthly["Date"].dt.month
+    monthly["Month_Name"] = monthly["Date"].dt.strftime("%B")
+    monthly["Season"] = monthly["Month"].map(MONTH_TO_SEASON)
+    return monthly.sort_values(["Category", "Date"]).reset_index(drop=True)
+
+
+def train_from_dataframe(raw_df: pd.DataFrame, output_pkl: str = None) -> dict:
+    """Trains and benchmarks all 8 models chronologically on any normalized DataFrame."""
+    df = prepare_forecasting_dataframe(raw_df)
     categories = sorted(df["Category"].unique().tolist())
     all_artifacts = {}
 
     for cat in categories:
         cat_df = df[df["Category"] == cat].copy().sort_values("Date").reset_index(drop=True)
+        if len(cat_df) < 8:
+            continue
 
-        # Chronological Split (Train: 2021-2023, Test: 2024)
-        train_df = cat_df[cat_df["Date"] < "2024-01-01"].copy().reset_index(drop=True)
-        test_df = cat_df[cat_df["Date"] >= "2024-01-01"].copy().reset_index(drop=True)
+        # Dynamic Chronological Split (last 12 months if >= 24 months, else last 20%)
+        n_test = 12 if len(cat_df) >= 24 else max(2, int(round(len(cat_df) * 0.2)))
+        train_df = cat_df.iloc[:-n_test].copy().reset_index(drop=True)
+        test_df = cat_df.iloc[-n_test:].copy().reset_index(drop=True)
 
         y_train = train_df["Units_Sold"].values.astype(float)
         y_test = test_df["Units_Sold"].values.astype(float)
@@ -535,10 +575,22 @@ def train_and_benchmark_models(csv_path=DEFAULT_CSV_PATH, output_pkl=DEFAULT_PKL
             "intelligence": RETAIL_INTELLIGENCE.get(cat, {}),
         }
 
-    os.makedirs(os.path.dirname(output_pkl), exist_ok=True)
-    with open(output_pkl, "wb") as f:
-        pickle.dump(all_artifacts, f)
+    if not all_artifacts:
+        raise ValueError("No category had at least 8 monthly data points for forecasting.")
+
+    if output_pkl:
+        os.makedirs(os.path.dirname(output_pkl), exist_ok=True)
+        with open(output_pkl, "wb") as f:
+            pickle.dump(all_artifacts, f)
     return all_artifacts
+
+
+def train_and_benchmark_models(csv_path=DEFAULT_CSV_PATH, output_pkl=DEFAULT_PKL_PATH):
+    """Loads a CSV dataset, trains and benchmarks all 8 models, and saves artifacts."""
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(f"Dataset not found at {csv_path}")
+    raw_df = pd.read_csv(csv_path)
+    return train_from_dataframe(raw_df, output_pkl=output_pkl)
 
 
 def train_and_save_all():

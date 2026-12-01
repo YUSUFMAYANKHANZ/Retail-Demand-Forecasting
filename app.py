@@ -269,7 +269,7 @@ def load_all_models_and_forecasts():
         return pickle.load(f)
 
 
-models_cache = load_all_models_and_forecasts()
+models_cache = st.session_state.get("custom_models_cache") or load_all_models_and_forecasts()
 
 # ---------------------------------------------------------------------------
 # Enterprise Header
@@ -319,6 +319,12 @@ with st.sidebar:
                         st.error(msg)
 
     st.markdown("---")
+    if "custom_models_cache" in st.session_state and st.session_state["custom_models_cache"]:
+        st.info("📊 Using **Uploaded Custom Dataset**")
+        if st.button("↩️ Reset to Default Dataset", use_container_width=True):
+            del st.session_state["custom_models_cache"]
+            st.rerun()
+        st.markdown("---")
     st.markdown("### Global Category Focus")
     categories_list = list(models_cache.keys())
     selected_category = st.selectbox(
@@ -676,7 +682,8 @@ with tab_recommend:
 # ---------------------------------------------------------------------------
 with tab_models:
     st.markdown(f"### Machine Learning & Deep Learning Model Studio — **{selected_category}**")
-    st.caption("Rigorous Out-of-Sample Validation on 2024 Test Records (Train: 2021–2023 | Test: 2024)")
+    _td = cat_data["test_dates"]
+    st.caption(f"Rigorous Out-of-Sample Validation ({_td[0]} – {_td[-1]})")
 
     metrics_dict = cat_data["metrics"]
     metrics_rows = []
@@ -919,6 +926,25 @@ with tab_data:
                                         iqr = q3 - q1
                                         outliers = valid_units[(valid_units < q1 - 1.5 * iqr) | (valid_units > q3 + 1.5 * iqr)]
                                         st.write(f"- Outliers identified (IQR rule): **{len(outliers)}** records")
+
+                                required_cols = {"Date", "Category", "Units_Sold"}
+                                missing_req = required_cols - set(up_df.columns)
+                                if missing_req:
+                                    st.warning(
+                                        f"To auto-predict sales, include columns: `Date`, `Category`, `Units_Sold` "
+                                        f"(missing: {', '.join(sorted(missing_req))})."
+                                    )
+                                else:
+                                    if st.button("🚀 Train & Auto-Predict Sales on Uploaded Dataset", type="primary", use_container_width=True):
+                                        with st.spinner("Training all 8 ML/DL models on your dataset and generating forecasts..."):
+                                            try:
+                                                from backend import models_engine
+                                                custom_artifacts = models_engine.train_from_dataframe(up_df)
+                                                st.session_state["custom_models_cache"] = custom_artifacts
+                                                st.success(f"Forecasts generated for {len(custom_artifacts)} categories! Check the Forecast Hub and Model Studio tabs.")
+                                                st.rerun()
+                                            except Exception as train_err:
+                                                st.error(f"Could not train on uploaded dataset: {train_err}")
                     except Exception:
                         st.error("Unable to parse the uploaded file. Please ensure it is a valid CSV or Excel workbook.")
 

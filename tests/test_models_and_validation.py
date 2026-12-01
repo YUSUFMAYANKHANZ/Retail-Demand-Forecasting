@@ -41,3 +41,17 @@ def test_recursive_ml_forecast_does_not_require_y_test():
     preds = me.recursive_ml_forecast(lr, train_df["Units_Sold"].values, test_dates, start_time_idx=len(train_df))
     assert len(preds) == 12
     assert np.all(preds >= 0)
+
+
+def test_train_from_custom_minimal_dataframe():
+    dates = pd.date_range("2023-01-01", periods=30, freq="MS")
+    custom_df = pd.DataFrame({
+        "Date": dates.strftime("%Y-%m-%d"),
+        "Category": ["Beverages"] * 30,
+        "Units_Sold": [200 + (i % 12) * 15 for i in range(30)],
+    })
+    artifacts = me.train_from_dataframe(custom_df, output_pkl=None)
+    assert "Beverages" in artifacts
+    assert artifacts["Beverages"]["best_model"] in artifacts["Beverages"]["metrics"]
+    assert len(artifacts["Beverages"]["future_forecast_df"]) == 12
+    assert artifacts["Beverages"]["future_forecast_df"]["Date"].iloc[0] == "2025-07-01"
