@@ -269,7 +269,37 @@ def load_all_models_and_forecasts():
         return pickle.load(f)
 
 
+is_custom_dataset = bool(st.session_state.get("custom_models_cache"))
 models_cache = st.session_state.get("custom_models_cache") or load_all_models_and_forecasts()
+
+
+def build_custom_products_and_sales(cache_dict: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Builds synthetic product and sales DataFrames from an uploaded dataset's cache."""
+    prod_rows = []
+    sales_rows = []
+    for idx, (cat, cdata) in enumerate(cache_dict.items(), start=1):
+        h_df = cdata["historical_df"]
+        curr_stk = int(round(float(h_df["Current_Stock"].iloc[-1]))) if "Current_Stock" in h_df.columns and len(h_df) > 0 else 150
+        prod_rows.append({
+            "id": idx,
+            "sku": f"UPL-{idx:03d}",
+            "product_name": f"{cat} Line",
+            "category_name": cat,
+            "unit_price": cdata["unit_price"],
+            "unit_cost": cdata["unit_cost"],
+            "current_stock": curr_stk,
+            "min_stock": 50,
+        })
+        if len(h_df) > 0:
+            tmp = pd.DataFrame({
+                "category_name": cat,
+                "year": pd.to_datetime(h_df["Date"]).dt.year,
+                "units_sold": h_df["Units_Sold"].values,
+            })
+            sales_rows.append(tmp)
+    prods_df = pd.DataFrame(prod_rows)
+    sales_df = pd.concat(sales_rows, ignore_index=True) if sales_rows else pd.DataFrame()
+    return prods_df, sales_df
 
 # ---------------------------------------------------------------------------
 # Enterprise Header
@@ -484,7 +514,13 @@ with tab_inventory:
     st.markdown(f"### Inventory Optimization & Scientific Stock Levels — **{selected_category}**")
 
     all_prods = dbm.get_products_dataframe()
-    cat_prods = all_prods[all_prods["category_name"] == selected_category]
+    if is_custom_dataset:
+        custom_prods_df, custom_sales_df = build_custom_products_and_sales(models_cache)
+        cat_prods = all_prods[all_prods["category_name"] == selected_category]
+        if len(cat_prods) == 0:
+            cat_prods = custom_prods_df[custom_prods_df["category_name"] == selected_category]
+    else:
+        cat_prods = all_prods[all_prods["category_name"] == selected_category]
 
     first_month_demand = float(fut_df.iloc[0]["Predicted_Demand"])
     hist_std = float(hist_df["Units_Sold"].std())
@@ -599,7 +635,10 @@ with tab_inventory:
 with tab_recommend:
     st.markdown("### AI Inventory Intelligence & Seasonal Purchasing Directives")
 
-    velocity_df = ie.analyze_product_velocity()
+    if is_custom_dataset:
+        velocity_df = ie.analyze_product_velocity(products_df=custom_prods_df, sales_demand_df=custom_sales_df)
+    else:
+        velocity_df = ie.analyze_product_velocity()
 
     v_col1, v_col2 = st.columns([1.5, 1])
     with v_col1:
