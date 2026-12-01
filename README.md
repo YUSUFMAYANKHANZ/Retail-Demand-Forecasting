@@ -2,10 +2,7 @@
 
 An end-to-end **Retail Demand Forecasting & Inventory Optimization** platform built with Python, Streamlit, Scikit-Learn, Statsmodels, PyTorch, and SQLite.
 
-> [!NOTE]
-> All historical sales records in `data/synthetic_retail_demand.csv` are **synthetically generated** for demonstration, benchmarking, and academic/portfolio evaluation.
 
----
 
 ## 1. Project Overview
 
