@@ -159,9 +159,15 @@ ENTERPRISE_THEME_CSS = """
 st.markdown(ENTERPRISE_THEME_CSS, unsafe_allow_html=True)
 
 # ---------------------------------------------------------------------------
-# Database Initialization
+# Database Initialization (runs once per server process)
 # ---------------------------------------------------------------------------
-dbm.init_database()
+@st.cache_resource
+def ensure_database_initialized():
+    dbm.init_database()
+    return True
+
+
+ensure_database_initialized()
 
 # ---------------------------------------------------------------------------
 # Session State & Authentication Gate

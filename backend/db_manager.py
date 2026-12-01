@@ -12,7 +12,10 @@ import re
 import sqlite3
 import hashlib
 import hmac
+import threading
 import pandas as pd
+
+_INIT_LOCK = threading.Lock()
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "retail_inventory.db")
@@ -82,231 +85,234 @@ def validate_password_strength(password: str) -> tuple[bool, str]:
 
 
 def init_database():
-    """Initializes database tables, indexes, and non-credential reference data."""
-    conn = get_db_connection()
-    try:
-        cursor = conn.cursor()
+    """Initializes database tables, indexes, and non-credential reference data safely."""
+    with _INIT_LOCK:
+        conn = get_db_connection()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
 
-        # 1. Users table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            full_name TEXT,
-            email TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL,
-            salt TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'manager', 'admin')),
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
+            # 1. Users table
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                full_name TEXT,
+                email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                salt TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'manager', 'admin')),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
 
-        # 2. Categories table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS categories (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
-            description TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
+            # 2. Categories table
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                description TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
 
-        # 3. Suppliers table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS suppliers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
-            contact_person TEXT,
-            phone TEXT,
-            email TEXT,
-            lead_time_days INTEGER DEFAULT 7 CHECK (lead_time_days >= 1),
-            rating REAL DEFAULT 4.5 CHECK (rating >= 0 AND rating <= 5),
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
+            # 3. Suppliers table
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS suppliers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                contact_person TEXT,
+                phone TEXT,
+                email TEXT,
+                lead_time_days INTEGER DEFAULT 7 CHECK (lead_time_days >= 1),
+                rating REAL DEFAULT 4.5 CHECK (rating >= 0 AND rating <= 5),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
 
-        # 4. Products table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS products (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            sku TEXT UNIQUE NOT NULL,
-            name TEXT NOT NULL,
-            category_id INTEGER NOT NULL,
-            supplier_id INTEGER,
-            unit_price REAL NOT NULL CHECK (unit_price >= 0),
-            unit_cost REAL NOT NULL CHECK (unit_cost >= 0),
-            holding_cost_annual REAL NOT NULL CHECK (holding_cost_annual >= 0),
-            ordering_cost REAL DEFAULT 50.0 CHECK (ordering_cost >= 0),
-            current_stock INTEGER NOT NULL DEFAULT 0 CHECK (current_stock >= 0),
-            min_stock INTEGER DEFAULT 50 CHECK (min_stock >= 0),
-            max_stock INTEGER DEFAULT 1000 CHECK (max_stock >= 0),
-            lead_time_days INTEGER DEFAULT 7 CHECK (lead_time_days >= 1),
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE RESTRICT,
-            FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE SET NULL
-        )
-        """)
+            # 4. Products table
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS products (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sku TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                category_id INTEGER NOT NULL,
+                supplier_id INTEGER,
+                unit_price REAL NOT NULL CHECK (unit_price >= 0),
+                unit_cost REAL NOT NULL CHECK (unit_cost >= 0),
+                holding_cost_annual REAL NOT NULL CHECK (holding_cost_annual >= 0),
+                ordering_cost REAL DEFAULT 50.0 CHECK (ordering_cost >= 0),
+                current_stock INTEGER NOT NULL DEFAULT 0 CHECK (current_stock >= 0),
+                min_stock INTEGER DEFAULT 50 CHECK (min_stock >= 0),
+                max_stock INTEGER DEFAULT 1000 CHECK (max_stock >= 0),
+                lead_time_days INTEGER DEFAULT 7 CHECK (lead_time_days >= 1),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE RESTRICT,
+                FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE SET NULL
+            )
+            """)
 
-        # 5. Sales / Historical Demand table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS sales_demand (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            date TEXT NOT NULL,
-            year INTEGER NOT NULL,
-            month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
-            month_name TEXT NOT NULL,
-            season TEXT NOT NULL,
-            category_name TEXT NOT NULL,
-            product_name TEXT,
-            units_sold INTEGER NOT NULL CHECK (units_sold >= 0),
-            unit_price REAL,
-            unit_cost REAL,
-            revenue REAL,
-            gross_profit REAL
-        )
-        """)
+            # 5. Sales / Historical Demand table
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sales_demand (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                year INTEGER NOT NULL,
+                month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
+                month_name TEXT NOT NULL,
+                season TEXT NOT NULL,
+                category_name TEXT NOT NULL,
+                product_name TEXT,
+                units_sold INTEGER NOT NULL CHECK (units_sold >= 0),
+                unit_price REAL,
+                unit_cost REAL,
+                revenue REAL,
+                gross_profit REAL
+            )
+            """)
 
-        # 6. Inventory Transactions table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS inventory_transactions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            product_id INTEGER NOT NULL,
-            transaction_type TEXT NOT NULL CHECK (transaction_type IN ('IN', 'OUT', 'ADJUSTMENT')),
-            quantity INTEGER NOT NULL,
-            reference_notes TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE
-        )
-        """)
+            # 6. Inventory Transactions table
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS inventory_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                transaction_type TEXT NOT NULL CHECK (transaction_type IN ('IN', 'OUT', 'ADJUSTMENT')),
+                quantity INTEGER NOT NULL,
+                reference_notes TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE
+            )
+            """)
 
-        # 7. Notifications & Alerts table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS notifications (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            alert_type TEXT NOT NULL,
-            title TEXT NOT NULL,
-            message TEXT NOT NULL,
-            severity TEXT DEFAULT 'warning' CHECK (severity IN ('info', 'warning', 'critical')),
-            is_read INTEGER DEFAULT 0 CHECK (is_read IN (0, 1)),
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
+            # 7. Notifications & Alerts table
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alert_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                severity TEXT DEFAULT 'warning' CHECK (severity IN ('info', 'warning', 'critical')),
+                is_read INTEGER DEFAULT 0 CHECK (is_read IN (0, 1)),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """)
 
-        # Performance indexes
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sales_cat_date ON sales_demand(category_name, date)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(is_read, id DESC)")
+            # Performance indexes
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_sales_cat_date ON sales_demand(category_name, date)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(is_read, id DESC)")
 
-        # Optional environment-based first-run admin bootstrap (never hardcoded)
-        cursor.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'")
-        if cursor.fetchone()[0] == 0:
-            env_user = os.environ.get("SEASONWISE_ADMIN_USERNAME", "").strip()
-            env_pass = os.environ.get("SEASONWISE_ADMIN_PASSWORD", "")
-            env_email = os.environ.get("SEASONWISE_ADMIN_EMAIL", "").strip()
-            if env_user and env_pass:
-                ok_u, clean_u = validate_username(env_user)
-                ok_p, _ = validate_password_strength(env_pass)
-                if ok_u and ok_p:
-                    pwd_hash, salt = hash_password(env_pass)
+            # Optional environment-based first-run admin bootstrap (never hardcoded)
+            cursor.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'")
+            if cursor.fetchone()[0] == 0:
+                env_user = os.environ.get("SEASONWISE_ADMIN_USERNAME", "").strip()
+                env_pass = os.environ.get("SEASONWISE_ADMIN_PASSWORD", "")
+                env_email = os.environ.get("SEASONWISE_ADMIN_EMAIL", "").strip()
+                if env_user and env_pass:
+                    ok_u, clean_u = validate_username(env_user)
+                    ok_p, _ = validate_password_strength(env_pass)
+                    if ok_u and ok_p:
+                        pwd_hash, salt = hash_password(env_pass)
+                        cursor.execute(
+                            """
+                            INSERT OR IGNORE INTO users (username, full_name, email, password_hash, salt, role)
+                            VALUES (?, ?, ?, ?, ?, 'admin')
+                            """,
+                            (
+                                clean_u,
+                                "System Administrator",
+                                (env_email or f"{clean_u.lower()}@seasonwise.local").lower(),
+                                pwd_hash,
+                                salt,
+                            ),
+                        )
+
+            # Seed Default Suppliers if empty
+            cursor.execute("SELECT COUNT(*) FROM suppliers")
+            if cursor.fetchone()[0] == 0:
+                cursor.executemany(
+                    """
+                    INSERT OR IGNORE INTO suppliers (name, contact_person, phone, email, lead_time_days, rating)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        ("Apex Food Distributors", "David Miller", "+1-800-555-0101", "orders@apexfoods.com", 5, 4.8),
+                        ("StyleHub Apparel Mills", "Sophia Chen", "+1-800-555-0102", "sales@stylehub.com", 12, 4.6),
+                        ("ElectroTech Global", "Marcus Vance", "+1-800-555-0103", "supply@electrotech.com", 8, 4.7),
+                        ("Summit Outdoor Supplies", "Liam Walker", "+1-800-555-0104", "liam@summitoutdoor.com", 6, 4.9),
+                        ("Prime Home & Kitchen Goods", "Elena Rossi", "+1-800-555-0105", "support@primehome.com", 7, 4.5),
+                    ],
+                )
+
+            # Seed Categories & Products if empty
+            cursor.execute("SELECT COUNT(*) FROM categories")
+            if cursor.fetchone()[0] == 0:
+                cat_meta = {
+                    "Food & Beverages": ("Cold drinks, ice creams, juices, teas, pantry staples", 1, "FNB-001", 25.0, 15.0, 18.0, 350),
+                    "Clothing": ("Seasonal apparel, sweaters, jackets, linen, activewear", 2, "CLO-001", 55.0, 32.0, 26.4, 280),
+                    "Electronics": ("Appliances, ACs, heaters, smartphones, entertainment gear", 3, "ELE-001", 180.0, 120.0, 54.0, 160),
+                    "Sports & Outdoor": ("Umbrellas, rain gear, hiking equipment, athletic wear", 4, "SPO-001", 45.0, 26.0, 21.6, 120),
+                    "Home & Kitchen": ("Cookware, storage jars, beverage makers, dining sets", 5, "HAK-001", 40.0, 24.0, 19.2, 190),
+                }
+                for cat_name, (cat_desc, sup_id, sku, price, cost, hold, stock) in cat_meta.items():
+                    cursor.execute("INSERT OR IGNORE INTO categories (name, description) VALUES (?, ?)", (cat_name, cat_desc))
+                    cursor.execute("SELECT id FROM categories WHERE name = ?", (cat_name,))
+                    cat_id = cursor.fetchone()["id"]
                     cursor.execute(
                         """
-                        INSERT INTO users (username, full_name, email, password_hash, salt, role)
-                        VALUES (?, ?, ?, ?, ?, 'admin')
+                        INSERT OR IGNORE INTO products (sku, name, category_id, supplier_id, unit_price, unit_cost, holding_cost_annual, ordering_cost, current_stock, min_stock, max_stock, lead_time_days)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (
-                            clean_u,
-                            "System Administrator",
-                            (env_email or f"{clean_u.lower()}@seasonwise.local").lower(),
-                            pwd_hash,
-                            salt,
-                        ),
+                        (sku, f"{cat_name} Core Line", cat_id, sup_id, price, cost, hold, 45.0, stock, 50, 1000, 7),
                     )
 
-        # Seed Default Suppliers if empty
-        cursor.execute("SELECT COUNT(*) FROM suppliers")
-        if cursor.fetchone()[0] == 0:
-            cursor.executemany(
-                """
-                INSERT INTO suppliers (name, contact_person, phone, email, lead_time_days, rating)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    ("Apex Food Distributors", "David Miller", "+1-800-555-0101", "orders@apexfoods.com", 5, 4.8),
-                    ("StyleHub Apparel Mills", "Sophia Chen", "+1-800-555-0102", "sales@stylehub.com", 12, 4.6),
-                    ("ElectroTech Global", "Marcus Vance", "+1-800-555-0103", "supply@electrotech.com", 8, 4.7),
-                    ("Summit Outdoor Supplies", "Liam Walker", "+1-800-555-0104", "liam@summitoutdoor.com", 6, 4.9),
-                    ("Prime Home & Kitchen Goods", "Elena Rossi", "+1-800-555-0105", "support@primehome.com", 7, 4.5),
-                ],
-            )
-
-        # Seed Categories & Products if empty
-        cursor.execute("SELECT COUNT(*) FROM categories")
-        if cursor.fetchone()[0] == 0:
-            cat_meta = {
-                "Food & Beverages": ("Cold drinks, ice creams, juices, teas, pantry staples", 1, "FNB-001", 25.0, 15.0, 18.0, 350),
-                "Clothing": ("Seasonal apparel, sweaters, jackets, linen, activewear", 2, "CLO-001", 55.0, 32.0, 26.4, 280),
-                "Electronics": ("Appliances, ACs, heaters, smartphones, entertainment gear", 3, "ELE-001", 180.0, 120.0, 54.0, 160),
-                "Sports & Outdoor": ("Umbrellas, rain gear, hiking equipment, athletic wear", 4, "SPO-001", 45.0, 26.0, 21.6, 120),
-                "Home & Kitchen": ("Cookware, storage jars, beverage makers, dining sets", 5, "HAK-001", 40.0, 24.0, 19.2, 190),
-            }
-            for cat_name, (cat_desc, sup_id, sku, price, cost, hold, stock) in cat_meta.items():
-                cursor.execute("INSERT INTO categories (name, description) VALUES (?, ?)", (cat_name, cat_desc))
-                cat_id = cursor.lastrowid
-                cursor.execute(
+            # Seed Sales / Demand Records from synthetic CSV if available
+            cursor.execute("SELECT COUNT(*) FROM sales_demand")
+            if cursor.fetchone()[0] == 0 and os.path.exists(CSV_PATH):
+                df = pd.read_csv(CSV_PATH)
+                rows = [
+                    (
+                        str(row["Date"]),
+                        int(row["Year"]),
+                        int(row["Month"]),
+                        str(row["Month_Name"]),
+                        str(row["Season"]),
+                        str(row["Category"]),
+                        f"{row['Category']} Core Line",
+                        int(row["Units_Sold"]),
+                        float(row["Unit_Price"]),
+                        float(row["Unit_Cost"]),
+                        float(row["Revenue"]),
+                        float(row["Gross_Profit"]),
+                    )
+                    for _, row in df.iterrows()
+                ]
+                cursor.executemany(
                     """
-                    INSERT INTO products (sku, name, category_id, supplier_id, unit_price, unit_cost, holding_cost_annual, ordering_cost, current_stock, min_stock, max_stock, lead_time_days)
+                    INSERT INTO sales_demand (date, year, month, month_name, season, category_name, product_name, units_sold, unit_price, unit_cost, revenue, gross_profit)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (sku, f"{cat_name} Core Line", cat_id, sup_id, price, cost, hold, 45.0, stock, 50, 1000, 7),
+                    rows,
                 )
 
-        # Seed Sales / Demand Records from synthetic CSV if available
-        cursor.execute("SELECT COUNT(*) FROM sales_demand")
-        if cursor.fetchone()[0] == 0 and os.path.exists(CSV_PATH):
-            df = pd.read_csv(CSV_PATH)
-            rows = [
-                (
-                    str(row["Date"]),
-                    int(row["Year"]),
-                    int(row["Month"]),
-                    str(row["Month_Name"]),
-                    str(row["Season"]),
-                    str(row["Category"]),
-                    f"{row['Category']} Core Line",
-                    int(row["Units_Sold"]),
-                    float(row["Unit_Price"]),
-                    float(row["Unit_Cost"]),
-                    float(row["Revenue"]),
-                    float(row["Gross_Profit"]),
+            # Seed initial alerts
+            cursor.execute("SELECT COUNT(*) FROM notifications")
+            if cursor.fetchone()[0] == 0:
+                cursor.executemany(
+                    """
+                    INSERT INTO notifications (alert_type, title, message, severity, is_read)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    [
+                        ("LOW_STOCK", "Sports & Outdoor Stock Warning", "Umbrellas & Raincoats inventory is approaching reorder threshold ahead of Monsoon.", "warning", 0),
+                        ("FORECAST_SURGE", "Summer Demand Surge Detected", "Food & Beverages demand is projected to increase in upcoming summer months.", "info", 0),
+                        ("REORDER", "Clothing Winter Buffer Reorder", "Winter sweaters & thermal jackets lead time is 12 days. Place replenishment order.", "warning", 0),
+                    ],
                 )
-                for _, row in df.iterrows()
-            ]
-            cursor.executemany(
-                """
-                INSERT INTO sales_demand (date, year, month, month_name, season, category_name, product_name, units_sold, unit_price, unit_cost, revenue, gross_profit)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
 
-        # Seed initial alerts
-        cursor.execute("SELECT COUNT(*) FROM notifications")
-        if cursor.fetchone()[0] == 0:
-            cursor.executemany(
-                """
-                INSERT INTO notifications (alert_type, title, message, severity, is_read)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                [
-                    ("LOW_STOCK", "Sports & Outdoor Stock Warning", "Umbrellas & Raincoats inventory is approaching reorder threshold ahead of Monsoon.", "warning", 0),
-                    ("FORECAST_SURGE", "Summer Demand Surge Detected", "Food & Beverages demand is projected to increase in upcoming summer months.", "info", 0),
-                    ("REORDER", "Clothing Winter Buffer Reorder", "Winter sweaters & thermal jackets lead time is 12 days. Place replenishment order.", "warning", 0),
-                ],
-            )
-
-        conn.commit()
-    finally:
-        conn.close()
+            conn.commit()
+        finally:
+            conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -387,7 +393,7 @@ def register_user(username: str, password: str, full_name: str = "", email: str 
         cursor = conn.cursor()
         cursor.execute(
             """
-            INSERT INTO users (username, full_name, email, password_hash, salt, role)
+            INSERT OR IGNORE INTO users (username, full_name, email, password_hash, salt, role)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (clean_u_or_err, clean_full, clean_email, pwd_hash, salt, clean_role),
@@ -525,7 +531,7 @@ def add_product(
                 category_id = cat_row["id"]
             else:
                 cursor.execute(
-                    "INSERT INTO categories (name, description) VALUES (?, ?)",
+                    "INSERT OR IGNORE INTO categories (name, description) VALUES (?, ?)",
                     (category_id.strip(), f"{category_id.strip()} merchandise"),
                 )
                 category_id = cursor.lastrowid
@@ -654,7 +660,7 @@ def add_supplier(name: str, contact_person: str, phone: str, email: str, lead_ti
         cursor = conn.cursor()
         cursor.execute(
             """
-            INSERT INTO suppliers (name, contact_person, phone, email, lead_time_days, rating)
+            INSERT OR IGNORE INTO suppliers (name, contact_person, phone, email, lead_time_days, rating)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
