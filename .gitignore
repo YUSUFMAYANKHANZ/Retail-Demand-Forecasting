@@ -1,0 +1,32 @@
+# Python cache & environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.env
+.env.*
+
+# Streamlit secrets
+.streamlit/secrets.toml
+
+# SQLite & local databases
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# Logs & temporary files
+*.log
+*.tmp
+*.bak
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
