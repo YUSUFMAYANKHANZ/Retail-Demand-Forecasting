@@ -2,7 +2,9 @@
 
 An end-to-end **Retail Demand Forecasting & Inventory Optimization** platform built with Python, Streamlit, Scikit-Learn, Statsmodels, PyTorch, and SQLite.
 
-**Live App:** [https://seasonwise-retail-forecasting.streamlit.app/](https://seasonwise-retail-forecasting.streamlit.app/)
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://seasonwise-retail-forecasting.streamlit.app/)
+
+**Live App:** [Open SeasonWise Live Dashboard](https://seasonwise-retail-forecasting.streamlit.app/)
 
 
 
